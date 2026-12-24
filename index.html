@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Radar Sentinel</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#07181d;--pan:#10282f;--txt:#e8f4f2;--ok:#4fd1b5;--warn:#ffb020}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,sans-serif;padding:12px;max-width:520px;margin:auto}
+h1{font-size:20px;margin:0 0 8px}
+#etat{background:var(--pan);border-radius:12px;padding:12px;display:flex;justify-content:space-between;align-items:center;border:3px solid var(--pan)}
+#etat.alerte{border-color:var(--warn);background:#3a2b08}
+#v{font-size:56px;font-weight:800;line-height:1}
+#msg{text-align:right;max-width:60%}
+canvas{display:block;width:70%;margin:12px auto}
+#map{height:300px;border-radius:12px;background:var(--pan)}
+.b{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+button,.f{font:inherit;padding:14px 8px;border:0;border-radius:10px;background:var(--pan);color:var(--txt);text-align:center}
+button.p{background:var(--ok);color:#04211b;font-weight:700}
+small{opacity:.75}
+</style>
+</head>
+<body>
+<h1>Radar Sentinel</h1>
+<div id="etat"><div><div id="v">0</div>km/h</div><div id="msg">Touchez « Démarrer » ou « Démo »</div></div>
+<canvas id="r" width="300" height="300" aria-label="Radar des zones proches"></canvas>
+<div id="map"></div>
+<div class="b">
+<button class="p" id="go">Démarrer le GPS</button><button id="demo">Démo</button>
+<button id="add">Ajouter une zone ici</button><button id="osm">Charger les zones (30 km)</button>
+<button id="stop">Arrêter</button><button id="del">Effacer les zones</button>
+</div>
+<small>Les zones de danger sont volontairement approximatives et les données peuvent être incomplètes. Respectez les limitations et ne manipulez pas le téléphone en conduisant.</small>
+<script>
+const $=id=>document.getElementById(id);
+let zones=[],pos=null,cap=0,watch=null,timer=null,verrou=null,audio=null,dedans=new Set(),demo=false,map=null,moi,couche;
+try{zones=JSON.parse(localStorage.getItem('rs_zones'))||[]}catch(e){}
+const sauver=()=>{try{localStorage.setItem('rs_zones',JSON.stringify(zones.filter(z=>!z.demo)))}catch(e){}};
+const rad=x=>x*Math.PI/180;
+function dist(a,b){const dl=rad(b.lat-a.lat),dg=rad(b.lon-a.lon),h=Math.sin(dl/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dg/2)**2;return 12742000*Math.asin(Math.sqrt(h))}
+function azimut(a,b){const g=rad(b.lon-a.lon);return Math.atan2(Math.sin(g)*Math.cos(rad(b.lat)),Math.cos(rad(a.lat))*Math.sin(rad(b.lat))-Math.sin(rad(a.lat))*Math.cos(rad(b.lat))*Math.cos(g))}
+
+if(window.L){
+ map=L.map('map').setView([46.6,2.4],5);
+ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+ couche=L.layerGroup().addTo(map);
+}else $('map').textContent='Carte indisponible : vérifiez la connexion.';
+
+function carte(){if(!map)return;couche.clearLayers();zones.forEach(z=>L.circle([z.lat,z.lon],{radius:z.r,color:'#ffb020'}).addTo(couche))}
+
+function alerter(){
+ try{navigator.vibrate&&navigator.vibrate([300,100,300])}catch(e){}
+ if(audio){const o=audio.createOscillator();o.connect(audio.destination);o.frequency.value=880;o.start();o.stop(audio.currentTime+.4)}
+ if(window.speechSynthesis){const u=new SpeechSynthesisUtterance('Attention, zone de danger');u.lang='fr-FR';speechSynthesis.speak(u)}
+}
+
+function radar(){
+ const c=$('r').getContext('2d');c.clearRect(0,0,300,300);
+ c.strokeStyle='#2c6b62';c.lineWidth=2;
+ [48,96,144].forEach(r=>{c.beginPath();c.arc(150,150,r,0,7);c.stroke()});
+ if(pos)zones.forEach(z=>{const d=dist(pos,z);if(d>3000)return;const a=azimut(pos,z)-rad(cap);c.fillStyle='#ffb020';c.beginPath();c.arc(150+Math.sin(a)*d*.048,150-Math.cos(a)*d*.048,9,0,7);c.fill()});
+ c.fillStyle='#4fd1b5';c.beginPath();c.moveTo(150,136);c.lineTo(160,162);c.lineTo(140,162);c.fill();
+ c.fillStyle='#e8f4f2';c.font='13px sans-serif';c.fillText('3 km',240,290);
+}
+
+function maj(p,kmh,h){
+ if(pos&&dist(pos,p)>5)cap=azimut(pos,p)*180/Math.PI;
+ if(h!=null&&!isNaN(h))cap=h;
+ pos=p;$('v').textContent=Math.round(kmh);
+ let proche=null,min=1e9,nouveau=false;
+ zones.forEach(z=>{const d=dist(p,z),reste=d-z.r;
+  if(reste<200){if(!dedans.has(z)){dedans.add(z);nouveau=true}}else if(reste>500)dedans.delete(z);
+  if(reste<min){min=reste;proche=z}});
+ if(nouveau)alerter();
+ const al=proche&&min<200;
+ $('etat').className=al?'alerte':'';
+ $('msg').textContent=(demo?'DÉMO. ':'')+(al?'Zone de danger':proche?'Prochaine zone à '+(min/1000).toFixed(1)+' km':'Aucune zone enregistrée');
+ if(map){const ll=[p.lat,p.lon];moi?moi.setLatLng(ll):moi=L.circleMarker(ll,{radius:8,color:'#0a7cff',fillOpacity:1}).addTo(map);map.setView(ll,14)}
+ radar();
+}
+
+function arreter(){
+ if(watch!=null)navigator.geolocation.clearWatch(watch);
+ clearInterval(timer);watch=timer=null;verrou&&verrou.release().catch(()=>{});verrou=null;
+ if(demo){zones=zones.filter(z=>!z.demo);demo=false;pos=null;carte();radar()}
+ dedans.clear();$('etat').className='';$('v').textContent=0;$('msg').textContent='Arrêté';
+}
+function preparer(){arreter();try{audio=audio||new AudioContext();audio.resume()}catch(e){}
+ navigator.wakeLock&&navigator.wakeLock.request('screen').then(v=>verrou=v).catch(()=>{})}
+
+$('go').onclick=()=>{preparer();
+ if(!navigator.geolocation){$('msg').textContent='GPS indisponible ici';return}
+ $('msg').textContent='Recherche du GPS…';
+ watch=navigator.geolocation.watchPosition(g=>{const c=g.coords;maj({lat:c.latitude,lon:c.longitude},(c.speed||0)*3.6,c.speed>1?c.heading:null)},
+ ()=>$('msg').textContent='GPS refusé ou bloqué. Ouvrez la page en https et autorisez la position.',{enableHighAccuracy:true});};
+
+$('demo').onclick=()=>{preparer();demo=true;pos=null;let lat=48.83;
+ zones.push({lat:48.85,lon:2.35,r:700,demo:true});carte();
+ timer=setInterval(()=>{lat+=.0004;maj({lat,lon:2.35},80,0);if(lat>48.875)arreter()},500);};
+
+$('stop').onclick=arreter;
+$('add').onclick=()=>{if(!pos||demo){$('msg').textContent='Démarrez d’abord le GPS';return}zones.push({lat:pos.lat,lon:pos.lon,r:500});sauver();carte();radar();$('msg').textContent='Zone ajoutée'};
+$('del').onclick=e=>{const b=e.target;if(b.dataset.ok){arreter();zones=[];sauver();carte();radar();b.textContent='Effacer les zones';delete b.dataset.ok}else{b.dataset.ok=1;b.textContent='Toucher encore pour effacer'}};
+$('osm').onclick=async()=>{
+ if(!pos||demo){$('msg').textContent='Démarrez d’abord le GPS';return}
+ $('msg').textContent='Chargement…';
+ try{const q=`[out:json][timeout:25];node["highway"="speed_camera"](around:30000,${pos.lat},${pos.lon});out;`;
+  const rep=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q})});
+  if(!rep.ok)throw 0;
+  const j=await rep.json();let n=0;
+  j.elements.forEach(e=>{const lat=Math.round(e.lat*200)/200,lon=Math.round(e.lon*200)/200;
+   if(!zones.some(z=>z.lat===lat&&z.lon===lon)){zones.push({lat,lon,r:1000});n++}});
+  sauver();carte();radar();$('msg').textContent=n+' zones ajoutées';
+ }catch(e){$('msg').textContent='Chargement impossible. Réessayez dans une minute.'}
+};
+carte();radar();
+</script>
+</body>
+</html>
